@@ -1,0 +1,25 @@
+# Render blueprint for the API. The frontend is deployed separately on Vercel.
+services:
+  - type: web
+    name: weather-aware-truck-api
+    runtime: python
+    # Paid and always on. "free" also works, but it sleeps after 15 idle minutes and
+    # takes about a minute to wake up.
+    plan: 0.5c-512mb
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    # One worker, because the cache and the rate limits live in its memory. Threads handle
+    # several requests at once, as most of the time is spent waiting for other services.
+    startCommand: gunicorn config.wsgi --bind 0.0.0.0:$PORT --workers 1 --threads 8
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.5
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: HEIGIT_API_KEY
+        sync: false # entered in the dashboard
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false # the frontend's address, such as https://example.vercel.app
+      - key: NUM_PROXIES
+        sync: false # see "Set the proxy count" in docs/DEPLOYMENT.md

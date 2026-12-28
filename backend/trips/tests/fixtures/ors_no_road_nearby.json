@@ -1,0 +1,1 @@
+{"error":{"code":2010,"message":"Could not find routable point within a radius of 350.0 meters of specified coordinate 1: -60.0000000 30.0000000."},"info":{"engine":{"build_date":"2026-12-09T13:37:50Z","graph_version":"7","graph_date":"2026-12-23T14:13:06Z","osm_date":"2026-12-20T00:00:00Z","version":"10.2.0"},"timestamp":1798495133516}}
