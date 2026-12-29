@@ -6,14 +6,16 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from itertools import batched
 
+from django.conf import settings
 from django.core.cache import cache
 
 from trips.domain.models import HOUR, HourlyForecast
-from trips.providers.http import MALFORMED_RESPONSE, ProviderError, request
+from trips.providers.http import MALFORMED_RESPONSE, ProviderError, describe_failure, request
 
 logger = logging.getLogger(__name__)
 
-URL = "https://api.open-meteo.com/v1/forecast"
+FREE_URL = "https://api.open-meteo.com/v1/forecast"
+CUSTOMER_URL = "https://customer-api.open-meteo.com/v1/forecast"  # needs a key
 CACHE_S = 30 * 60
 FORECAST_DAYS = 16  # including today, in UTC
 BATCH_SIZE = 100
@@ -65,11 +67,12 @@ def _cache_key(position: Position, start: datetime, end: datetime) -> str:
 def _fetch_batch(
     positions: Sequence[Position], start: datetime, end: datetime
 ) -> dict[Position, HourlyForecast]:
+    key = settings.OPEN_METEO_API_KEY
     try:
         response = request(
             "Open-Meteo",
             "GET",
-            URL,
+            CUSTOMER_URL if key else FREE_URL,
             params={
                 "latitude": ",".join(str(lat) for lat, _ in positions),
                 "longitude": ",".join(str(lon) for _, lon in positions),
@@ -79,6 +82,7 @@ def _fetch_batch(
                 "timezone": "UTC",
                 "start_hour": start.strftime(TIME_FORMAT),
                 "end_hour": end.strftime(TIME_FORMAT),
+                **({"apikey": key} if key else {}),
             },
         )
         return _parse_batch(response, positions, start, end)
@@ -91,7 +95,7 @@ def _parse_batch(
     response, positions: Sequence[Position], start: datetime, end: datetime
 ) -> dict[Position, HourlyForecast]:
     if response.status_code != 200:
-        raise ProviderError(f"Open-Meteo returned {response.status_code}")
+        raise ProviderError(describe_failure("Open-Meteo", response))
     try:
         data = response.json()
         locations = data if isinstance(data, list) else [data]  # one location is not a list

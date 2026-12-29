@@ -276,3 +276,67 @@ def test_malformed_weather_is_unknown_rather_than_a_crash(api):
     api.respond = lambda _: httpx.Response(200, json=[body, body])
 
     assert open_meteo.fetch_forecasts(CELLS, START, END) == {}
+
+
+# Open-Meteo errors and its optional key
+
+LIMIT_REASON = "Too many requests"
+
+
+@pytest.mark.parametrize("status", [400, 429, 500])
+def test_weather_error_logs_the_status_and_reason(api, caplog, status):
+    body = {"error": True, "reason": LIMIT_REASON}
+    api.respond = lambda _: httpx.Response(status, json=body)
+
+    assert open_meteo.fetch_forecasts(CELLS, START, END) == {}  # unknown, not invented
+    assert f"No weather for 2 cells: Open-Meteo returned {status}: {LIMIT_REASON}" in caplog.text
+
+
+@pytest.mark.parametrize("body", ["<html>Bad gateway</html>", "[]", "{}", ""])
+def test_weather_error_without_a_reason_still_logs_the_status(api, caplog, body):
+    api.respond = lambda _: httpx.Response(502, text=body)
+
+    assert open_meteo.fetch_forecasts(CELLS, START, END) == {}
+    assert "Open-Meteo returned 502" in caplog.text
+
+
+def test_without_a_key_the_free_weather_service_is_used(api):
+    api.respond = lambda _: httpx.Response(200, json=recorded("open_meteo_two_locations.json"))
+    open_meteo.fetch_forecasts(CELLS, START, END)
+
+    [sent] = api.requests
+    assert sent.url.host == "api.open-meteo.com"
+    assert "apikey" not in sent.url.params
+
+
+def test_with_a_key_the_customer_weather_service_is_used(api, settings):
+    settings.OPEN_METEO_API_KEY = "secret-key"
+    api.respond = lambda _: httpx.Response(200, json=recorded("open_meteo_two_locations.json"))
+    forecasts = open_meteo.fetch_forecasts(CELLS, START, END)
+
+    [sent] = api.requests
+    assert sent.url.host == "customer-api.open-meteo.com"
+    assert sent.url.params["apikey"] == "secret-key"
+    assert set(forecasts) == set(CELLS)
+
+
+@pytest.mark.parametrize("failure", ["status", "rejected", "timeout", "none"])
+def test_the_weather_key_and_url_are_never_logged(api, settings, caplog, failure):
+    settings.OPEN_METEO_API_KEY = "secret-key"
+    caplog.set_level("DEBUG")  # the root level; the HTTP libraries keep their own
+
+    def respond(sent):
+        if failure == "timeout":
+            raise httpx.ReadTimeout(f"slow: {sent.url}", request=sent)
+        if failure == "none":
+            return httpx.Response(200, json=recorded("open_meteo_two_locations.json"))
+        status = 429 if failure == "status" else 400
+        return httpx.Response(status, json={"reason": "Key secret-key\nis not allowed"})
+
+    api.respond = respond
+    open_meteo.fetch_forecasts(CELLS, START, END)
+
+    assert "secret-key" not in caplog.text
+    assert "latitude" not in caplog.text
+    if failure in ("status", "rejected"):
+        assert "Key [key] is not allowed" in caplog.text

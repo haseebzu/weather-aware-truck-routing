@@ -26,6 +26,7 @@ You need accounts on GitHub, Render and Vercel, and your HeiGIT API key.
    | Variable | Value for now |
    |---|---|
    | `HEIGIT_API_KEY` | your key |
+   | `OPEN_METEO_API_KEY` | empty, unless you have a paid Open-Meteo key |
    | `CORS_ALLOWED_ORIGINS` | `http://localhost:5173` |
    | `NUM_PROXIES` | `0` |
 
@@ -88,4 +89,14 @@ Repeat one on a real phone. Then put the live address at the top of `README.md`.
 | The site calls `localhost:8000` | `VITE_API_URL` was missing when the site was built. Add it and redeploy |
 | The API answers 400 to everything | A custom domain is missing from `ALLOWED_HOSTS` |
 | Address suggestions fail, and trips warn that routes are not truck-specific | `HEIGIT_API_KEY` is missing or wrong, or its quota is used up |
-| Trips have no recommendation because weather is missing | The weather limit was reached. Wait a minute and try again |
+| Trips have no recommendation because weather is missing | Look for `Open-Meteo returned` in Render's logs. See below |
+
+### Missing weather
+
+The log line gives Open-Meteo's status and its own reason, such as `No weather for 100 cells: Open-Meteo returned 429: ...`.
+
+- **429:** a limit was reached. The reason says which one. If it happens after a single short trip, other apps on the same outgoing IP address are probably using up the limit.
+- **400 or 401 with a key set:** the key is missing or wrong.
+- **`request failed`:** the service could not be reached.
+
+To stop using the free limits, subscribe at [open-meteo.com](https://open-meteo.com/en/pricing), then add `OPEN_METEO_API_KEY` under **Environment** in the Render dashboard. Add it there yourself: Render only asks for the keys in `render.yaml` when the Blueprint is first created. The app then uses `customer-api.open-meteo.com`. The key and the full URL are never logged.

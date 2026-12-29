@@ -46,5 +46,19 @@ def _send(provider: str, method: str, url: str, **kwargs) -> httpx.Response:
     except httpx.HTTPError as error:
         raise ProviderError(f"{provider} request failed: {type(error).__name__}") from error
     if response.status_code == 429 or response.status_code >= 500:
-        raise ProviderError(f"{provider} returned {response.status_code}")
+        raise ProviderError(describe_failure(provider, response))
     return response
+
+
+def describe_failure(provider: str, response: httpx.Response) -> str:
+    """Name the status and, if the body has one, the reason. Safe to log."""
+    message = f"{provider} returned {response.status_code}"
+    try:
+        reason = response.json()["reason"]
+    except MALFORMED_RESPONSE:
+        return message
+    # The text comes from outside: keep it on one short line, without a key it might repeat.
+    reason = " ".join(str(reason).split())
+    if key := response.request.url.params.get("apikey"):
+        reason = reason.replace(key, "[key]")
+    return f"{message}: {reason[:200]}"

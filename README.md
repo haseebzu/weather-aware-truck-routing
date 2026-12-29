@@ -20,7 +20,7 @@ Compares up to three truck routes by the weather the driver will meet at each po
 
 ## Run it locally
 
-You need **Python 3.13 or later** (`python --version`), **Node.js 22.22.2 or later in version 22, or 24.15 or later** (`node --version`), and a free **HeiGIT API key** from [account.heigit.org](https://account.heigit.org). The other services need no key.
+You need **Python 3.13 or later** (`python --version`), **Node.js 22.22.2 or later in version 22, or 24.15 or later** (`node --version`), and a free **HeiGIT API key** from [account.heigit.org](https://account.heigit.org). The other services work without a key.
 
 After cloning the repository, open two terminals in its folder.
 
@@ -84,6 +84,7 @@ An empty value uses the default. Real values belong in `backend/.env` or the hos
 | Backend | Purpose | Default |
 |---|---|---|
 | `HEIGIT_API_KEY` | Truck routing and address search. **Required** | none |
+| `OPEN_METEO_API_KEY` | Uses Open-Meteo's paid customer service instead of the free one | none: free service |
 | `DJANGO_SECRET_KEY` | Django's signing key. This app signs nothing | random at each start |
 | `DEBUG` | `true` shows detailed error pages. Never use it in production | `false` |
 | `ALLOWED_HOSTS` | Host names the API answers to, separated by commas | `localhost,127.0.0.1`, plus Render's own host name |
@@ -127,7 +128,7 @@ Routes are then ranked by fewest No Travel miles, fewest Severe miles, fewest Hi
 - Only wind, rain and snow count. Gusts are shown but not scored. Ice, fog, road conditions and closures are not included, so drivers must still check official warnings.
 - The truck is assumed to weigh 35,000 lb empty when checking road weight limits.
 - Weather is read from cells about 7 miles across, and larger on very long trips. Neighbouring checkpoints can share a cell.
-- The free weather service allows 600 locations a minute. Two coast-to-coast trips within a minute can exceed it, and the app then reports the missing weather as unknown.
+- The free weather service allows 600 locations a minute. Two coast-to-coast trips within a minute can exceed it, and the app then reports the missing weather as unknown. The limit may also be shared with other apps when the host shares its outgoing IP addresses. An `OPEN_METEO_API_KEY` avoids the free service.
 - If truck routing is down, the app uses car routes and says clearly that they are not truck-specific.
 - Address search works better for cities than for street addresses.
 - The cache and rate limits live in one process, so they are cleared when the free server sleeps. Running several processes would need Redis.

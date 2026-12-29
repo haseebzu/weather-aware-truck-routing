@@ -39,7 +39,7 @@ Principles:
 | HTTP client | httpx | Timeouts and parallel requests |
 | Routing | openrouteservice (HeiGIT) | Truck profile |
 | Geocoding | Photon (HeiGIT) | Autocomplete; same key as routing |
-| Weather | Open-Meteo | Hourly forecast, many locations per request, no key |
+| Weather | Open-Meteo | Hourly forecast, many locations per request, key optional |
 
 There is no application database: each analysis is computed from the request and cached.
 
@@ -389,6 +389,7 @@ App
 - External calls have a 10-second timeout and one retry after 1 second for network errors, 429 and 5xx responses.
 - Requests are rate-limited per IP to protect API quotas: 6 analyses and 60 geocoding searches a minute.
 - Responses are compressed with gzip. Los Angeles to New York at 10 miles is 518 KB of JSON, sent as 186 KB.
+- When Open-Meteo returns an error, its status and `reason` are logged. The key and the full URL never are.
 - API keys stay on the server and are never sent to the browser.
 
 ## 12. External services
@@ -401,6 +402,7 @@ Limits checked in December 2026. Confirm them in the account dashboard before re
 | Fallback directions | `https://router.project-osrm.org/route/v1/driving` | Public demo server; light use only |
 | Geocoding | `https://api.heigit.org/photon/v1/api` | 3,000 per quota window (response header) |
 | Weather | `https://api.open-meteo.com/v1/forecast` | 10,000/day, 5,000/h, 600/min; non-commercial |
+| Weather with a key | `https://customer-api.open-meteo.com/v1/forecast` | Set by the paid plan; same requests plus `apikey` |
 | Tiles | `https://tiles.openfreemap.org/styles/liberty` | No key |
 
 **Do not use HeiGIT's Pelias geocoder** (`/pelias/v1`). It is deprecated and goes offline on 31 March 2027; Photon replaces it.
@@ -436,7 +438,7 @@ Before release, manually test a short trip, a trip over 1,000 miles at 10-mile s
 
 **Free plan:** the API sleeps after 15 idle minutes, and the next request takes about a minute while it wakes. Sleeping also clears the in-memory cache. The frontend calls `/api/health` as soon as the page opens, so the server starts waking while the driver fills in the form. It sets no timeout of its own, and after 5 seconds the address search and the analysis both say that the server may be waking up. The paid `0.5c-512mb` plan avoids the wait.
 
-Backend environment variables: `DJANGO_SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `HEIGIT_API_KEY`, `NUM_PROXIES` (proxies in front of the app, so rate limits see the real IP address). Render's own hostname is allowed automatically.
+Backend environment variables: `DJANGO_SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `HEIGIT_API_KEY`, `OPEN_METEO_API_KEY` (optional, for the paid weather service), `NUM_PROXIES` (proxies in front of the app, so rate limits see the real IP address). Render's own hostname is allowed automatically.
 
 GitHub Actions runs linting, all tests, Django's deployment check, a Gunicorn start and the frontend build on every push.
 

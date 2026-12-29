@@ -21,6 +21,15 @@ if render_hostname := os.environ.get("RENDER_EXTERNAL_HOSTNAME"):
 CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", "http://localhost:5173")
 
 HEIGIT_API_KEY = os.environ.get("HEIGIT_API_KEY", "")
+# Optional. Without it, the free weather service is used.
+OPEN_METEO_API_KEY = os.environ.get("OPEN_METEO_API_KEY", "").strip()
+
+# These libraries log full URLs at lower levels, and Open-Meteo takes its key in the URL.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "loggers": {"httpx": {"level": "WARNING"}, "httpcore": {"level": "WARNING"}},
+}
 
 INSTALLED_APPS = ["corsheaders", "rest_framework", "trips"]
 MIDDLEWARE = [
