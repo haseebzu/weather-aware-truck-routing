@@ -3,9 +3,9 @@ services:
   - type: web
     name: weather-aware-truck-api
     runtime: python
-    # Paid and always on. "free" also works, but it sleeps after 15 idle minutes and
-    # takes about a minute to wake up.
-    plan: 0.5c-512mb
+    # Costs nothing, but sleeps after 15 idle minutes and takes about a minute to wake up.
+    # "0.5c-512mb" is paid and always on.
+    plan: free
     rootDir: backend
     buildCommand: pip install -r requirements.txt
     # One worker, because the cache and the rate limits live in its memory. Threads handle

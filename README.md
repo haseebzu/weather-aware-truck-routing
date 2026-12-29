@@ -2,7 +2,7 @@
 
 Compares up to three truck routes by the weather the driver will meet at each point, **at the time they reach it**, and recommends the safest practical one.
 
-**Live app:** not deployed yet
+**Live app:** not deployed yet. The API runs on a free server that sleeps after 15 idle minutes, so the first request can take about a minute.
 
 ![A storm trip from Sacramento to Salt Lake City. The app recommends a longer route that avoids heavy snow.](docs/images/recommendation.jpg)
 
@@ -130,11 +130,11 @@ Routes are then ranked by fewest No Travel miles, fewest Severe miles, fewest Hi
 - The free weather service allows 600 locations a minute. Two coast-to-coast trips within a minute can exceed it, and the app then reports the missing weather as unknown.
 - If truck routing is down, the app uses car routes and says clearly that they are not truck-specific.
 - Address search works better for cities than for street addresses.
-- The cache and rate limits live in one process. Running several would need Redis.
+- The cache and rate limits live in one process, so they are cleared when the free server sleeps. Running several processes would need Redis.
 
 ## Deployment
 
-The API runs on Render ([render.yaml](render.yaml)) and the frontend on Vercel ([frontend/vercel.json](frontend/vercel.json)). [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) has the exact steps.
+The API runs on Render's free plan ([render.yaml](render.yaml)) and the frontend on Vercel ([frontend/vercel.json](frontend/vercel.json)). [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) has the exact steps.
 
 GitHub Actions ([ci.yml](.github/workflows/ci.yml)) runs linting, all tests, Django's deployment check, a Gunicorn start and the frontend build on every push.
 

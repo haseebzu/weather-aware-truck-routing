@@ -12,6 +12,7 @@ import { Timeline } from './features/timeline/Timeline';
 import { TripForm } from './features/trip-form/TripForm';
 import { formatLocalTime } from './format';
 import { useAppStore } from './store/useAppStore';
+import { WAKING_MESSAGE, useIsSlow } from './useIsSlow';
 
 // Loaded separately, because the map library is most of the code.
 const MapView = lazy(() => import('./features/map/MapView'));
@@ -155,11 +156,12 @@ function Results({ analysis, selectedId, onRetry, children }: ResultsProps) {
 }
 
 function Loading({ onCancel }: { onCancel: () => void }) {
+  const isSlow = useIsSlow(true);
   return (
     <div className="loading">
       <p>
         <strong>Finding routes and checking the weather along them</strong>
-        <span>This usually takes 5 to 10 seconds.</span>
+        <span>{isSlow ? WAKING_MESSAGE : 'This usually takes 5 to 10 seconds.'}</span>
       </p>
       <div className="skeleton" />
       <div className="skeleton" />

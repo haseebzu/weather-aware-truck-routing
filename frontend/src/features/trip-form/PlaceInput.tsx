@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useState } from 'react';
 import { searchPlaces } from '../../api/client';
 import type { Place } from '../../api/types';
+import { WAKING_MESSAGE, useIsSlow } from '../../useIsSlow';
 
 const MIN_QUERY_LENGTH = 2;
 const TYPING_PAUSE_MS = 250;
@@ -28,6 +29,7 @@ export function PlaceInput({ label, text, error, onChange }: Props) {
     staleTime: Infinity,
     retry: false,
   });
+  const isSlow = useIsSlow(search.isFetching);
   const places = search.data ?? [];
   // Fresh suggestions can be fewer than the ones just moved through.
   const activeIndex = Math.min(chosenIndex, places.length - 1);
@@ -54,7 +56,7 @@ export function PlaceInput({ label, text, error, onChange }: Props) {
   let status = '';
   if (isOpen && query.length >= MIN_QUERY_LENGTH) {
     if (search.isError) status = search.error.message;
-    else if (search.isFetching) status = 'Searching…';
+    else if (search.isFetching) status = isSlow ? WAKING_MESSAGE : 'Searching…';
     else if (search.isSuccess && places.length === 0) status = 'No US places match.';
   }
 
