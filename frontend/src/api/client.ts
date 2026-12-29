@@ -14,6 +14,11 @@ export class ApiError extends Error {
   }
 }
 
+/** Start a sleeping server before the first real request. That request reports any failure. */
+export function wakeServer(): void {
+  fetch(`${BASE_URL}/api/health`).catch(() => {});
+}
+
 export function analyzeTrip(trip: TripRequest, signal: AbortSignal): Promise<TripAnalysis> {
   return request('/api/trips/analyze', {
     method: 'POST',

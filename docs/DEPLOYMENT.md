@@ -67,7 +67,7 @@ If the number is too low, visitors share one limit and see "Too many requests" e
 
 ## 6. Test the hosted app
 
-Wait until the API has been idle for 15 minutes, then type an address. After 5 seconds the form should say that the server may be waking up, and the suggestions should appear within about a minute.
+Wait until the API has been idle for 15 minutes, then open the site and type an address straight away. Opening the page already starts the server. After 5 seconds the form should say that the server may be waking up, and the suggestions should appear within about a minute.
 
 Then use a load of 42,000 lb and a departure tomorrow. Wait a minute between long trips, because the weather service limits requests.
 

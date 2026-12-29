@@ -325,7 +325,7 @@ Each `levels` array has 49 entries, one for each hour from 0 to 48. Entry `h` is
 ### Other endpoints
 
 - `GET /api/geocode?q=denver`: `{ "results": [{ "label", "lat", "lon" }] }` with up to five US place or address suggestions, duplicates removed. `q` must be 2 to 100 characters
-- `GET /api/health`: used by the host for health checks
+- `GET /api/health`: used by the host for health checks, and by the frontend to wake the server
 
 ### Errors
 
@@ -434,7 +434,7 @@ Before release, manually test a short trip, a trip over 1,000 miles at 10-mile s
 
 `docs/DEPLOYMENT.md` has the exact steps.
 
-**Free plan:** the API sleeps after 15 idle minutes, and the next request takes about a minute while it wakes. Sleeping also clears the in-memory cache. The frontend sets no timeout of its own, and after 5 seconds the address search and the analysis both say that the server may be waking up. The paid `0.5c-512mb` plan avoids the wait.
+**Free plan:** the API sleeps after 15 idle minutes, and the next request takes about a minute while it wakes. Sleeping also clears the in-memory cache. The frontend calls `/api/health` as soon as the page opens, so the server starts waking while the driver fills in the form. It sets no timeout of its own, and after 5 seconds the address search and the analysis both say that the server may be waking up. The paid `0.5c-512mb` plan avoids the wait.
 
 Backend environment variables: `DJANGO_SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `HEIGIT_API_KEY`, `NUM_PROXIES` (proxies in front of the app, so rate limits see the real IP address). Render's own hostname is allowed automatically.
 
