@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { Suspense, lazy, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { ApiError, analyzeTrip } from './api/client';
+import { ApiError } from './api/client';
+import { compareRoutes } from './api/compareRoutes';
 import type { TripAnalysis, TripRequest } from './api/types';
 import { ErrorBoundary } from './ErrorBoundary';
 import { MapError } from './features/map/MapError';
@@ -28,12 +29,13 @@ export function App() {
 
   const { data, error, isFetching, refetch } = useQuery({
     queryKey: ['analysis', trip],
-    queryFn: ({ signal }) => analyzeTrip(trip!, signal),
+    queryFn: ({ signal }) => compareRoutes(trip!, signal),
     enabled: trip !== null,
     staleTime: Infinity,
-    retry: false, // the server already retries each provider
+    retry: false, // each step already retries its providers
   });
-  const analysis = isFetching || error ? undefined : data;
+  const comparison = isFetching || error ? undefined : data;
+  const analysis = comparison?.analysis;
   const selected = analysis?.routes.find(
     ({ id }) => id === (pickedRouteId ?? defaultRouteId(analysis)),
   );
@@ -104,7 +106,12 @@ export function App() {
           )}
         </div>
         {analysis && selected && (
-          <Results analysis={analysis} selectedId={selected.id} onRetry={() => void refetch()}>
+          <Results
+            analysis={analysis}
+            weatherProblem={comparison?.weatherProblem ?? null}
+            selectedId={selected.id}
+            onRetry={() => void refetch()}
+          >
             <CheckpointTable route={selected} />
           </Results>
         )}
@@ -129,16 +136,18 @@ export function App() {
 
 interface ResultsProps {
   analysis: TripAnalysis;
+  weatherProblem: string | null;
   selectedId: string;
   onRetry: () => void;
   children: React.ReactNode;
 }
 
-function Results({ analysis, selectedId, onRetry, children }: ResultsProps) {
+function Results({ analysis, weatherProblem, selectedId, onRetry, children }: ResultsProps) {
   const cellMiles = Math.round(analysis.heatmap.cell_size_deg * MILES_PER_DEGREE);
   return (
     <>
       <RecommendationBanner analysis={analysis} onRetry={onRetry} />
+      {weatherProblem && <p className="notice warning">{weatherProblem}</p>}
       {analysis.warnings.map((warning) => (
         <p key={warning} className="notice warning">
           {warning}

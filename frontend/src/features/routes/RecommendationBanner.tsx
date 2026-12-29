@@ -42,7 +42,7 @@ export function RecommendationBanner({ analysis, onRetry }: Props) {
       {status === 'NO_SAFE_ROUTE' && route && <p>Least risky, not recommended: {route.name}</p>}
       {status === 'INCOMPLETE' && (
         <>
-          <p>Unknown is not the same as safe. Try again in a minute.</p>
+          <p>Unknown is not the same as safe.</p>
           <button type="button" className="secondary" onClick={onRetry}>
             Try again
           </button>

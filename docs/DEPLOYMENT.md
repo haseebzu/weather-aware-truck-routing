@@ -26,7 +26,6 @@ You need accounts on GitHub, Render and Vercel, and your HeiGIT API key.
    | Variable | Value for now |
    |---|---|
    | `HEIGIT_API_KEY` | your key |
-   | `OPEN_METEO_API_KEY` | empty, unless you have a paid Open-Meteo key |
    | `CORS_ALLOWED_ORIGINS` | `http://localhost:5173` |
    | `NUM_PROXIES` | `0` |
 
@@ -70,7 +69,7 @@ If the number is too low, visitors share one limit and see "Too many requests" e
 
 Wait until the API has been idle for 15 minutes, then open the site and type an address straight away. Opening the page already starts the server. After 5 seconds the form should say that the server may be waking up, and the suggestions should appear within about a minute.
 
-Then use a load of 42,000 lb and a departure tomorrow. Wait a minute between long trips, because the weather service limits requests.
+Then use a load of 42,000 lb and a departure tomorrow. Wait a minute between long trips, because the weather service limits requests from each internet connection.
 
 | Trip | Interval | Check |
 |---|---|---|
@@ -89,14 +88,14 @@ Repeat one on a real phone. Then put the live address at the top of `README.md`.
 | The site calls `localhost:8000` | `VITE_API_URL` was missing when the site was built. Add it and redeploy |
 | The API answers 400 to everything | A custom domain is missing from `ALLOWED_HOSTS` |
 | Address suggestions fail, and trips warn that routes are not truck-specific | `HEIGIT_API_KEY` is missing or wrong, or its quota is used up |
-| Trips have no recommendation because weather is missing | Look for `Open-Meteo returned` in Render's logs. See below |
+| Trips have no recommendation because weather is missing | The yellow notice on the page says why. See below |
+| "The downloaded weather does not match this trip" | Usually the routes changed between the two steps, and trying again fixes it. If not, look for `Forecasts rejected` in Render's logs |
 
 ### Missing weather
 
-The log line gives Open-Meteo's status and its own reason, such as `No weather for 100 cells: Open-Meteo returned 429: ...`.
+The visitor's browser downloads the forecasts, not the server, so Render's logs do not show these failures. Open-Meteo's free limit is per IP address, and other apps on Render's shared address used it up. Now each visitor's own connection has its own limit.
 
-- **429:** a limit was reached. The reason says which one. If it happens after a single short trip, other apps on the same outgoing IP address are probably using up the limit.
-- **400 or 401 with a key set:** the key is missing or wrong.
-- **`request failed`:** the service could not be reached.
+- **The notice mentions a limit:** that connection has used up Open-Meteo's free limit. The notice includes Open-Meteo's own reason, which says when to try again. Another connection, such as a phone on mobile data, is not affected.
+- **The notice says weather could not be downloaded:** open the browser's developer tools and look for failed requests to `api.open-meteo.com` in the **Network** tab. An ad blocker or a company firewall can block them.
 
-To stop using the free limits, subscribe at [open-meteo.com](https://open-meteo.com/en/pricing), then add `OPEN_METEO_API_KEY` under **Environment** in the Render dashboard. Add it there yourself: Render only asks for the keys in `render.yaml` when the Blueprint is first created. The app then uses `customer-api.open-meteo.com`. The key and the full URL are never logged.
+The app needs no Open-Meteo key. If you added `OPEN_METEO_API_KEY` in Render earlier, delete it: nothing reads it now.

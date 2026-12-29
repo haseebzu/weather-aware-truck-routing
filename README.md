@@ -14,7 +14,7 @@ Compares up to three truck routes by the weather the driver will meet at each po
 
 1. The driver enters an origin, destination, departure time, load weight and how often to check the weather: every 10, 25 or 50 miles.
 2. The API finds up to three different truck routes and estimates when the truck reaches each checkpoint.
-3. It reads the forecast for each checkpoint at that hour and gives it a risk level: Low, Moderate, High, Severe or No Travel.
+3. The browser downloads the forecasts for those routes. The API reads the one for each checkpoint at that hour and gives it a risk level: Low, Moderate, High, Severe or No Travel.
 4. It ranks the routes and explains its choice. If every route has No Travel miles, it recommends delaying instead.
 5. The map shows the routes and checkpoints, with a weather heatmap that a slider or play button moves through 48 hours.
 
@@ -84,7 +84,6 @@ An empty value uses the default. Real values belong in `backend/.env` or the hos
 | Backend | Purpose | Default |
 |---|---|---|
 | `HEIGIT_API_KEY` | Truck routing and address search. **Required** | none |
-| `OPEN_METEO_API_KEY` | Uses Open-Meteo's paid customer service instead of the free one | none: free service |
 | `DJANGO_SECRET_KEY` | Django's signing key. This app signs nothing | random at each start |
 | `DEBUG` | `true` shows detailed error pages. Never use it in production | `false` |
 | `ALLOWED_HOSTS` | Host names the API answers to, separated by commas | `localhost,127.0.0.1`, plus Render's own host name |
@@ -115,7 +114,8 @@ Routes are then ranked by fewest No Travel miles, fewest Severe miles, fewest Hi
 - **No Travel comes first in the ranking.** This is an addition to the brief, whose order starts at Severe. Without it, a route with 60 mph winds could win for having no Severe miles.
 - **Missing weather is "unknown", never Low.** If any route has unknown miles, the app shows what it has and makes no recommendation.
 - **Three routes on long trips need detours.** The routing service only offers alternatives up to 100 km, so the app also tries routes through interstate hubs and rejects those that are too slow, too similar or double back.
-- **One weather fetch serves everything.** Checkpoints and heatmap share the same grid cells, so they always agree and the slider needs no network requests.
+- **One weather download serves everything.** Checkpoints and heatmap share the same grid cells, so they always agree and the slider needs no network requests.
+- **The browser downloads the forecasts.** Open-Meteo's free limit is per IP address, and other apps on Render's shared address used it up. Each driver's browser has its own limit instead. It only passes the raw values on: Django checks them strictly and makes every decision. Someone could send false forecasts, but would only falsify their own result, because nothing is stored or shared.
 - **The heatmap changes opacity, not data.** All 49 hours are loaded as map layers and only one is visible. On Los Angeles to New York this held 60 frames a second in a desktop browser, with no map tiles rebuilt.
 - **No database.** Each analysis is computed from the request and cached in memory.
 
@@ -128,7 +128,8 @@ Routes are then ranked by fewest No Travel miles, fewest Severe miles, fewest Hi
 - Only wind, rain and snow count. Gusts are shown but not scored. Ice, fog, road conditions and closures are not included, so drivers must still check official warnings.
 - The truck is assumed to weigh 35,000 lb empty when checking road weight limits.
 - Weather is read from cells about 7 miles across, and larger on very long trips. Neighbouring checkpoints can share a cell.
-- The free weather service allows 600 locations a minute. Two coast-to-coast trips within a minute can exceed it, and the app then reports the missing weather as unknown. The limit may also be shared with other apps when the host shares its outgoing IP addresses. An `OPEN_METEO_API_KEY` avoids the free service.
+- The free weather service allows 600 locations a minute. Two coast-to-coast trips within a minute can exceed it, and the app then says so and reports the missing weather as unknown. The limit applies to the driver's internet connection, so people on one office network share it.
+- Open-Meteo sees the driver's IP address and the places along the routes, because the browser contacts it directly.
 - If truck routing is down, the app uses car routes and says clearly that they are not truck-specific.
 - Address search works better for cities than for street addresses.
 - The cache and rate limits live in one process, so they are cleared when the free server sleeps. Running several processes would need Redis.

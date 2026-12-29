@@ -7,7 +7,8 @@ from rest_framework import serializers
 
 from trips.domain.models import RiskLevel
 from trips.providers import polyline
-from trips.services.planner import AssessedCheckpoint, AssessedRoute, TripAnalysis
+from trips.providers.open_meteo import request_params
+from trips.services.planner import AssessedCheckpoint, AssessedRoute, TripAnalysis, TripPlan
 from trips.services.routing import distance_miles
 
 # The contiguous United States. Places just across the border can also fall inside this box.
@@ -74,6 +75,15 @@ class TripRequestSerializer(serializers.Serializer):
 
 class GeocodeQuerySerializer(serializers.Serializer):
     q = serializers.CharField(min_length=2, max_length=100)
+
+
+def plan_response(plan: TripPlan) -> dict:
+    return {
+        "weather": {
+            "cells": [{"lat": lat, "lon": lon} for lat, lon in plan.centers.values()],
+            "params": request_params(plan.first_hour, plan.last_hour),
+        }
+    }
 
 
 def trip_response(analysis: TripAnalysis) -> dict:

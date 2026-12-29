@@ -1,5 +1,7 @@
 """Route selection. Roads here are simple made-up lines, so the expected overlap is clear."""
 
+import time
+
 import httpx
 import pytest
 
@@ -198,11 +200,17 @@ def test_plan_is_cached(fake_ors):
     assert len(fake_ors.calls) == calls
 
 
-def test_failed_detour_is_skipped_and_the_plan_is_not_cached(fake_ors):
+def test_failed_detour_is_skipped_and_the_plan_is_cached_only_briefly(fake_ors, monkeypatch):
     fake_ors.answers[(38, -95)] = ProviderError("temporary")
-    assert len(routing.find_routes(ORIGIN, DESTINATION, load_lb=20_000).options) == 2
+    first = routing.find_routes(ORIGIN, DESTINATION, load_lb=20_000)
+    assert len(first.options) == 2
 
+    # Planning and analysing a trip a moment apart must use the same routes.
     fake_ors.answers[(38, -95)] = SOUTH.route
+    assert routing.find_routes(ORIGIN, DESTINATION, load_lb=20_000) == first
+
+    later = time.time() + routing.INCOMPLETE_CACHE_S + 1
+    monkeypatch.setattr("django.core.cache.backends.locmem.time.time", lambda: later)
     assert len(routing.find_routes(ORIGIN, DESTINATION, load_lb=20_000).options) == 3
 
 

@@ -2,11 +2,13 @@
 
 import logging
 
+from django.core.exceptions import RequestDataTooBig
 from django.http import JsonResponse
 from rest_framework import exceptions
 from rest_framework.response import Response
 
 from trips.providers.http import NoRouteError, ProviderError
+from trips.providers.open_meteo import InvalidForecastError
 from trips.services.planner import InvalidDepartureError, OutsideForecastError
 
 logger = logging.getLogger(__name__)
@@ -23,6 +25,10 @@ def handle_exception(error: Exception, context: dict) -> Response | None:
         return _response(422, "NO_ROUTE", "No truck route connects these places.")
     if isinstance(error, OutsideForecastError):
         return _response(422, "OUTSIDE_FORECAST", str(error))
+    if isinstance(error, InvalidForecastError):
+        logger.warning("Forecasts rejected: %s", error)
+        message = "The downloaded weather does not match this trip. Please try again."
+        return _response(400, "INVALID_FORECAST", message)
     if isinstance(error, ProviderError):
         logger.error("Provider failed: %s", error)
         message = "An external service is not responding. Please try again in a minute."
@@ -33,6 +39,8 @@ def handle_exception(error: Exception, context: dict) -> Response | None:
         )
         response["Retry-After"] = f"{error.wait or 60:.0f}"
         return response
+    if isinstance(error, RequestDataTooBig):
+        return _response(413, "REQUEST_TOO_LARGE", "The request is too large.")
     if isinstance(error, exceptions.ParseError):
         return _response(400, "INVALID_INPUT", "The request is not valid JSON.")
     if isinstance(error, exceptions.APIException):

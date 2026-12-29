@@ -24,6 +24,7 @@ EMPTY_TRUCK_LB = 35_000
 USUAL_GROSS_LIMIT_LB = 80_000
 TONS_PER_LB = 0.00045359237
 CACHE_S = 6 * 60 * 60
+INCOMPLETE_CACHE_S = 2 * 60
 
 ROUTES_WANTED = 3
 MAX_DURATION_RATIO = 1.5
@@ -99,9 +100,9 @@ def find_routes(origin: Position, destination: Position, load_lb: float) -> Rout
     plan = caches["routes"].get(key)
     if plan is None:
         plan, is_complete = _plan_routes(origin, destination, gross_tons)
-        # Do not keep a plan for hours if a temporary failure made it worse.
-        if is_complete:
-            caches["routes"].set(key, plan, CACHE_S)
+        # If a temporary failure made the plan worse, keep it only while the browser downloads
+        # the weather, so that planning and analysis use the same routes.
+        caches["routes"].set(key, plan, CACHE_S if is_complete else INCOMPLETE_CACHE_S)
 
     if gross_lb > USUAL_GROSS_LIMIT_LB:
         warning = (

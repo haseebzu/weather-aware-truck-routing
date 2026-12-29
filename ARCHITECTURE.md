@@ -10,21 +10,20 @@ flowchart LR
     FE -->|REST / JSON| API[Django REST API]
     API --> P[Trip planner]
     P --> R[Routing service]
-    P --> W[Weather service]
     P --> K[Risk engine]
     P --> C[Recommender]
     R --> ORS[openrouteservice<br/>driving-hgv]
-    W --> OM[Open-Meteo]
+    FE -->|Raw forecasts| OM[Open-Meteo]
     API --> G[Geocoding service] --> PHO[Photon / HeiGIT]
-    R & W & G <--> CA[(Cache)]
+    R & G <--> CA[(Cache)]
     FE --> T[OpenFreeMap tiles]
 ```
 
 Principles:
 
-1. **All decisions are made in Django.** React displays results and never recalculates risk.
+1. **All decisions are made in Django.** React displays results and never calculates risk. It downloads forecasts, but only passes the raw values on.
 2. **Risk and ranking are pure functions.** No network, Django or clock access, so every rule is unit-testable.
-3. **One weather fetch serves everything.** Checkpoints and the 48-hour heatmap share it, so the slider makes no network calls.
+3. **One weather download serves everything.** Checkpoints and the 48-hour heatmap share it, so the slider makes no network calls.
 4. **Failures are visible.** Missing weather is reported as unknown, never as low risk.
 
 ### Stack
@@ -39,7 +38,7 @@ Principles:
 | HTTP client | httpx | Timeouts and parallel requests |
 | Routing | openrouteservice (HeiGIT) | Truck profile |
 | Geocoding | Photon (HeiGIT) | Autocomplete; same key as routing |
-| Weather | Open-Meteo | Hourly forecast, many locations per request, key optional |
+| Weather | Open-Meteo | Hourly forecast, many locations per request, no key, callable from a browser |
 
 There is no application database: each analysis is computed from the request and cached.
 
@@ -51,17 +50,31 @@ sequenceDiagram
     participant API as Django
     participant ORS as openrouteservice
     participant OM as Open-Meteo
-    FE->>API: POST /api/trips/analyze
+    FE->>API: POST /api/trips/plan
     API->>API: Validate, convert departure to UTC
     API->>ORS: Base route, then candidate routes
     ORS-->>API: Geometry, distance, step durations
     API->>API: Select 3 distinct routes
     API->>API: Build checkpoints, ETAs, heatmap grid
-    API->>OM: Batched hourly forecast for unique cells
-    OM-->>API: Wind, rain, snow
+    API-->>FE: Cells, hours, variables and units needed
+    FE->>OM: Batched hourly forecast for unique cells
+    OM-->>FE: Wind, rain, snow
+    FE->>API: POST /api/trips/analyze: same trip + raw forecasts
+    API->>API: Reuse the cached routes, or find them again
+    API->>API: Check the forecasts strictly
     API->>API: Classify, summarise, rank
     API-->>FE: Routes, checkpoints, heatmap, recommendation
 ```
+
+### Why the browser downloads the forecasts
+
+Open-Meteo's free limits are per IP address. On Render the API shares its outgoing address with other apps, and they used up the daily limit, so trips had no weather. Each driver's own connection has its own limit.
+
+Only the download moved. The browser does not read the values: Django does all hour matching, risk, heatmap levels, summaries and ranking.
+
+**Trust:** forecasts now come from the client, so Django treats them as untrusted input (section 6). The checks stop malformed or impossible data, but cannot prove that a believable value is real. A client that sends false forecasts only falsifies its own result, because analyses are never stored or shown to anyone else. If results were ever shared, the server would need to download the forecasts itself.
+
+**Privacy:** Open-Meteo sees the driver's IP address and the cells along the routes.
 
 ## 3. Project structure
 
@@ -77,16 +90,17 @@ backend/
       corridor.py          heatmap grid
       recommend.py         route summary and ranking
     services/
-      planner.py           orchestrates one analysis
+      planner.py           plans a trip, then analyses it
       routing.py           candidate generation and selection
     providers/             external APIs behind small interfaces
-      ors.py  osrm.py  open_meteo.py  geocoder.py
+      ors.py  osrm.py  geocoder.py
+      open_meteo.py        forecast request and strict checks, no network
       http.py  polyline.py shared retry, errors and decoding
     data/hubs.json         interstate waypoints for detours
     tests/
   scripts/                 check_apis.py, build_hubs.py
 frontend/src/
-  api/                     client and types
+  api/                     client, types, forecast download
   features/
     trip-form/             inputs and validation
     map/                   map, routes, checkpoints, heatmap layers
@@ -153,7 +167,26 @@ Trips longer than 48 hours outlast the slider. Checkpoints still cover the whole
 - `precipitation` is not used for rain because it also includes snow.
 - `rain + showers` is rounded to 3 decimals, so floating-point error cannot move a value across a boundary.
 - Gusts are shown for information but do not affect the score, because the brief only specifies wind.
-- The parser checks the units in each response and fails if they are not those expected. Open-Meteo labels them `mp/h` and `inch`.
+
+### Downloading in the browser
+
+`frontend/src/api/weather.ts` requests the cells from `plan` in parallel batches of 100.
+
+- Each batch has a 20-second timeout and one retry after 1 second. A 429 is not retried, because a limit does not clear that quickly.
+- Forecasts stay in memory for 30 minutes, by cell and forecast window. Trying again only requests missing cells.
+- Cancelling the trip stops the downloads.
+- Cells that fail are left out and become unknown. The page says why, with Open-Meteo's own reason if a limit was reached.
+
+### Checking the forecasts
+
+`backend/trips/providers/open_meteo.py` rejects the whole request with `INVALID_FORECAST` unless every forecast has:
+
+- a cell from this trip's plan, sent once
+- exactly the planned hours, in order
+- exactly the expected variables and units (Open-Meteo labels them `mp/h` and `inch`)
+- one value per hour, each a finite number from 0 to 1,000 or `null`
+
+A missing cell or a `null` value is allowed and is unknown, never Low.
 
 ### Matching weather to an ETA
 
@@ -172,7 +205,7 @@ Request from the departure hour to the later of departure + 48 h or the final ET
 
 Open-Meteo's free tier allows 600 calls per minute. Each location in a batched request counts as one call: a live two-location request returned `x-ratelimit-cost: 2.0`. Three long routes at 10-mile spacing could exceed the limit alone.
 
-- Use **one grid** for checkpoints and heatmap: the cells that the routes cross. Each cell is fetched once, even when routes share it, so both views always agree.
+- Use **one grid** for checkpoints and heatmap: the cells that the routes cross. Each cell is downloaded once, even when routes share it, so both views always agree.
 - Limit one analysis to 500 cells.
 - If a trip exceeds the limit, enlarge the **weather cells** (0.1° → 0.15° → 0.25° → 0.35°, then larger if needed). Checkpoint spacing never changes, and the response reports the cell size used. On very long trips, neighbouring checkpoints can share a cell and therefore a forecast; the UI and README say so.
 
@@ -259,7 +292,9 @@ Statuses are checked in this order, so known No Travel conditions on every route
 
 ## 9. API
 
-### `POST /api/trips/analyze`
+A trip takes two requests, with the forecast download between them.
+
+### `POST /api/trips/plan`
 
 ```json
 {
@@ -272,6 +307,39 @@ Statuses are checked in this order, so known No Travel conditions on every route
 ```
 
 `departure_local` is in the **origin's** time zone. The backend finds that zone from the coordinates with `tzfpy` and uses UTC internally. A time skipped when clocks go forward is rejected; a repeated time means the first one.
+
+Response (shortened): the forecasts to download. `params` goes to Open-Meteo unchanged, with the cells as `latitude` and `longitude`.
+
+```json
+{
+  "weather": {
+    "cells": [{ "lat": 39.7, "lon": -105 }, { "lat": 39.7, "lon": -104.9 }],
+    "params": {
+      "hourly": ["wind_speed_10m", "wind_gusts_10m", "rain", "showers", "snowfall"],
+      "wind_speed_unit": "mph",
+      "precipitation_unit": "inch",
+      "timezone": "UTC",
+      "start_hour": "2026-12-30T15:00",
+      "end_hour": "2027-01-01T16:00"
+    }
+  }
+}
+```
+
+### `POST /api/trips/analyze`
+
+The same trip fields, plus the raw forecast of each cell (shortened). Cells that could not be downloaded are left out.
+
+```json
+{
+  "forecasts": [{
+    "lat": 39.7,
+    "lon": -105,
+    "hourly_units": { "time": "iso8601", "wind_speed_10m": "mp/h", "wind_gusts_10m": "mp/h", "rain": "inch", "showers": "inch", "snowfall": "inch" },
+    "hourly": { "time": ["2026-12-30T15:00"], "wind_speed_10m": [12.1], "wind_gusts_10m": [20.4], "rain": [0], "showers": [0], "snowfall": [null] }
+  }]
+}
+```
 
 Response (shortened, illustrative values):
 
@@ -334,6 +402,8 @@ All errors use `{ "error": { "code", "message", "fields" } }`.
 | Status | Code | Example |
 |---|---|---|
 | 400 | `INVALID_INPUT` | Departure in the past, load outside 0–80,000 lb |
+| 400 | `INVALID_FORECAST` | Forecasts for other cells or hours, or impossible values |
+| 413 | `REQUEST_TOO_LARGE` | Body above 5 MB |
 | 422 | `NO_ROUTE` | No road connection |
 | 422 | `OUTSIDE_FORECAST` | Trip extends beyond the forecast |
 | 404 | `NOT_FOUND` | Unknown address |
@@ -342,7 +412,7 @@ All errors use `{ "error": { "code", "message", "fields" } }`.
 | 500 | `SERVER_ERROR` | Unexpected failure; details are only logged |
 | 502 | `PROVIDER_ERROR` | Routing or geocoding provider failed |
 
-If routing works but weather fails, the API returns 200 with the routes and status `INCOMPLETE`.
+If routing works but forecasts are missing, `analyze` returns 200 with the routes and status `INCOMPLETE`.
 
 ## 10. Frontend
 
@@ -382,14 +452,15 @@ App
 |---|---|---|
 | Geocoding | 24 h | Normalised query |
 | Routes | 6 h | Rounded coordinates + weight |
-| Weather | 30 min | Cell + forecast window |
+| Weather, in the browser | 30 min | Cell + forecast window |
 
+- `analyze` normally reuses the routes that `plan` cached. If the server restarted in between, it finds them again. If the new routes differ, the forecasts no longer match, and the user is asked to try again.
 - Django's in-memory cache is enough for one process with threads. `MAX_ENTRIES` is raised to 20,000, because the default of 300 is smaller than one long trip. Routes use a separate cache of 50 entries, because one long trip takes about 3 MB.
-- Routes are not cached if a request failed or the car fallback was used, so a temporary fault does not last 6 hours. Use Redis if more processes are added.
-- External calls have a 10-second timeout and one retry after 1 second for network errors, 429 and 5xx responses.
-- Requests are rate-limited per IP to protect API quotas: 6 analyses and 60 geocoding searches a minute.
+- If a request failed or the car fallback was used, routes are cached for only 2 minutes. That is long enough for both steps to use the same routes, without a temporary fault lasting 6 hours. Use Redis if more processes are added.
+- The server's external calls have a 10-second timeout and one retry after 1 second for network errors, 429 and 5xx responses.
+- Requests are rate-limited per IP to protect API quotas: 6 plans, 6 analyses and 60 geocoding searches a minute. The two steps are counted separately, so a visitor can still compare 6 trips a minute. `analyze` has a limit too, because it can search for routes again.
 - Responses are compressed with gzip. Los Angeles to New York at 10 miles is 518 KB of JSON, sent as 186 KB.
-- When Open-Meteo returns an error, its status and `reason` are logged. The key and the full URL never are.
+- Request bodies are limited to 5 MB with Django's `DATA_UPLOAD_MAX_MEMORY_SIZE`. Browsers do not compress uploads: Denver to Chicago at 25 miles sends 746 KB, and Miami to Seattle at 10 miles about 1.7 MB.
 - API keys stay on the server and are never sent to the browser.
 
 ## 12. External services
@@ -401,8 +472,7 @@ Limits checked in December 2026. Confirm them in the account dashboard before re
 | Directions | `https://api.heigit.org/openrouteservice/v2/directions` | 2,000/day, 40/min; 6,000 km; alternatives up to 100 km |
 | Fallback directions | `https://router.project-osrm.org/route/v1/driving` | Public demo server; light use only |
 | Geocoding | `https://api.heigit.org/photon/v1/api` | 3,000 per quota window (response header) |
-| Weather | `https://api.open-meteo.com/v1/forecast` | 10,000/day, 5,000/h, 600/min; non-commercial |
-| Weather with a key | `https://customer-api.open-meteo.com/v1/forecast` | Set by the paid plan; same requests plus `apikey` |
+| Weather | `https://api.open-meteo.com/v1/forecast` | 10,000/day, 5,000/h, 600/min per IP address; non-commercial. Called by the browser |
 | Tiles | `https://tiles.openfreemap.org/styles/liberty` | No key |
 
 **Do not use HeiGIT's Pelias geocoder** (`/pelias/v1`). It is deprecated and goes offline on 31 March 2027; Photon replaces it.
@@ -420,7 +490,9 @@ The map must credit OpenStreetMap (also the source of the hub points), OpenMapTi
 | Rain, snow | Every boundary, including exactly 1.00 and 3.0 |
 | Checkpoints | Represented miles equal route distance; destination included once |
 | ETAs | Uneven speeds; midnight; time-zone and daylight-saving changes |
-| Weather | Hour matching; missing values never become Low |
+| Weather | Hour matching; missing values never become Low; every kind of invalid forecast is rejected |
+| Download | Batches, one retry, limits, 30-minute cache, cancelling |
+| Two steps | Routes are reused, or found again after a restart; the longest trip fits the body limit |
 | Ranking | Each tie-break; No Travel loses to Severe; no safe route |
 | Routing | Duplicates removed; fewer than three routes |
 | API | Success, validation and provider failures, using recorded responses |
@@ -438,7 +510,7 @@ Before release, manually test a short trip, a trip over 1,000 miles at 10-mile s
 
 **Free plan:** the API sleeps after 15 idle minutes, and the next request takes about a minute while it wakes. Sleeping also clears the in-memory cache. The frontend calls `/api/health` as soon as the page opens, so the server starts waking while the driver fills in the form. It sets no timeout of its own, and after 5 seconds the address search and the analysis both say that the server may be waking up. The paid `0.5c-512mb` plan avoids the wait.
 
-Backend environment variables: `DJANGO_SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `HEIGIT_API_KEY`, `OPEN_METEO_API_KEY` (optional, for the paid weather service), `NUM_PROXIES` (proxies in front of the app, so rate limits see the real IP address). Render's own hostname is allowed automatically.
+Backend environment variables: `DJANGO_SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `HEIGIT_API_KEY`, `NUM_PROXIES` (proxies in front of the app, so rate limits see the real IP address). Render's own hostname is allowed automatically.
 
 GitHub Actions runs linting, all tests, Django's deployment check, a Gunicorn start and the frontend build on every push.
 

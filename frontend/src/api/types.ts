@@ -19,6 +19,27 @@ export interface TripRequest {
   interval_miles: number;
 }
 
+export interface Cell {
+  lat: number;
+  lon: number;
+}
+
+/** The forecasts a trip needs. `params` is passed to Open-Meteo unchanged. */
+export interface WeatherRequest {
+  cells: Cell[];
+  params: Record<string, string | string[]>;
+}
+
+export interface TripPlan {
+  weather: WeatherRequest;
+}
+
+/** One cell's forecast, exactly as Open-Meteo sent it. Only the server looks inside. */
+export interface Forecast extends Cell {
+  hourly_units: unknown;
+  hourly: unknown;
+}
+
 export interface Checkpoint {
   mile: number;
   represented_miles: number;

@@ -21,15 +21,6 @@ if render_hostname := os.environ.get("RENDER_EXTERNAL_HOSTNAME"):
 CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", "http://localhost:5173")
 
 HEIGIT_API_KEY = os.environ.get("HEIGIT_API_KEY", "")
-# Optional. Without it, the free weather service is used.
-OPEN_METEO_API_KEY = os.environ.get("OPEN_METEO_API_KEY", "").strip()
-
-# These libraries log full URLs at lower levels, and Open-Meteo takes its key in the URL.
-LOGGING = {
-    "version": 1,
-    "disable_existing_loggers": False,
-    "loggers": {"httpx": {"level": "WARNING"}, "httpcore": {"level": "WARNING"}},
-}
 
 INSTALLED_APPS = ["corsheaders", "rest_framework", "trips"]
 MIDDLEWARE = [
@@ -64,6 +55,10 @@ CACHES = {
     },
 }
 
+# The browser sends the forecasts: about 1.7 MB for Miami to Seattle. Slower trips need more hours
+# and could reach Django's default limit of 2.5 MB.
+DATA_UPLOAD_MAX_MEMORY_SIZE = 5_000_000
+
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [],
     "DEFAULT_PERMISSION_CLASSES": [],
@@ -71,9 +66,10 @@ REST_FRAMEWORK = {
     "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
     "UNAUTHENTICATED_USER": None,
     "EXCEPTION_HANDLER": "trips.api.errors.handle_exception",
-    # Per IP address. One analysis makes up to six routing requests, and the key allows 40 a
-    # minute for all users together.
-    "DEFAULT_THROTTLE_RATES": {"analyze": "6/min", "geocode": "60/min"},
+    # Per IP address. One trip uses one "plan" and one "analyze". Planning makes up to six routing
+    # requests, and the key allows 40 a minute for all users together. Analysing normally finds
+    # the routes in the cache, but needs the same limit because it can search again.
+    "DEFAULT_THROTTLE_RATES": {"plan": "6/min", "analyze": "6/min", "geocode": "60/min"},
     # How many proxies the host puts in front of the app. Needed to find the real IP address.
     "NUM_PROXIES": int(os.environ.get("NUM_PROXIES") or 0),
 }

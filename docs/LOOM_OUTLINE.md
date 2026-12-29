@@ -15,7 +15,10 @@
 - Show the diagram in `ARCHITECTURE.md`. React displays, Django decides.
 - Three layers: `api` checks input, `services` runs the analysis, `domain` holds the rules.
 - `domain` has no network, clock or Django code, so tests are fast and exact.
-- Checkpoints and heatmap share one weather fetch, so they cannot disagree.
+- Two steps: `plan` finds the routes and lists the forecasts needed, the **browser downloads them**, and `analyze` scores them.
+- Why the browser? Open-Meteo's free limit is per IP address, and other apps on Render's shared address used it up. Each driver has their own limit.
+- The browser only carries raw data. Django checks every cell, hour, unit and value, then decides everything.
+- Checkpoints and heatmap share one weather download, so they cannot disagree.
 
 ## 3. Risk and ranking logic (4:00–5:45)
 
@@ -43,6 +46,8 @@
 ## Questions to be ready for
 
 - Why does the longer route win here? Which rule decided it?
+- Can a user fake the weather? (Yes, but only in their own result: nothing is stored or shared. If results were shared, the server would have to download the forecasts itself, with a paid key.)
+- What happens if the server restarts between the two steps? (It finds the routes again. If they changed, it rejects the forecasts and the user tries again.)
 - What happens when Open-Meteo or openrouteservice is down?
 - How do you know the arrival-time weather is right? (Compare one checkpoint with the raw forecast.)
 - Why can two routes with slightly different risk count as a tie? (Rounding lets travel time matter.)

@@ -1,4 +1,4 @@
-"""Run one complete trip analysis."""
+"""Plan a trip, then analyse it with the forecasts the browser downloaded for that plan."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -7,11 +7,11 @@ from datetime import UTC, datetime, timedelta
 from tzfpy import get_tz
 
 from trips.domain.checkpoints import build_checkpoints, departure_to_utc, positions_every_hour
-from trips.domain.corridor import HEATMAP_HOURS, build_grid, hourly_levels, worst_level
+from trips.domain.corridor import HEATMAP_HOURS, Cell, Grid, build_grid, hourly_levels, worst_level
 from trips.domain.models import HOUR, Checkpoint, HourlyForecast, Risk, RiskLevel, Weather
 from trips.domain.recommend import Recommendation, RouteSummary, recommend, summarise
 from trips.domain.risk import cause_text, classify
-from trips.providers.open_meteo import FORECAST_DAYS, fetch_forecasts
+from trips.providers.open_meteo import FORECAST_DAYS, parse_forecasts
 from trips.services.routing import Position, RouteOption, find_routes
 
 # Allows for the time taken to fill in the form.
@@ -25,6 +25,22 @@ class InvalidDepartureError(Exception):
 
 class OutsideForecastError(Exception):
     """The trip needs weather from beyond the end of the forecast."""
+
+
+@dataclass(frozen=True)
+class TripPlan:
+    """Everything known about a trip before its weather."""
+
+    departure_utc: datetime
+    options: list[RouteOption]
+    checkpoints: list[list[Checkpoint]]
+    """One list for each route, in the same order as `options`."""
+    grid: Grid
+    centers: dict[Cell, Position]
+    """Where weather is needed."""
+    first_hour: datetime
+    last_hour: datetime
+    warnings: list[str]
 
 
 @dataclass(frozen=True)
@@ -63,34 +79,52 @@ class TripAnalysis:
     warnings: list[str]
 
 
-def analyze_trip(
+def plan_trip(
     origin: Position,
     destination: Position,
     departure_local: datetime,
     load_lb: float,
     interval_miles: int,
-) -> TripAnalysis:
+) -> TripPlan:
+    """Find the routes and work out which forecasts they need.
+
+    Planning the same trip again gives the same result, because the routes are cached.
+    """
     now = _now()
     departure = _departure_utc(departure_local, _timezone_at(origin), now)
     # Checked before routing, so an impossible date does not use up API quota.
     _check_forecast_covers(_last_hour_needed(departure, []), now)
 
-    plan = find_routes(origin, destination, load_lb)
+    found = find_routes(origin, destination, load_lb)
     checkpoints = [
-        build_checkpoints(option.route, interval_miles, departure) for option in plan.options
+        build_checkpoints(option.route, interval_miles, departure) for option in found.options
     ]
     last_hour = _last_hour_needed(departure, checkpoints)
     _check_forecast_covers(last_hour, now)
 
     grid = build_grid(
-        paths=[[(p.lat, p.lon) for p in option.route.points] for option in plan.options],
+        paths=[[(p.lat, p.lon) for p in option.route.points] for option in found.options],
         points=[(c.lat, c.lon) for route in checkpoints for c in route],
     )
-    centers = {cell: grid.center(cell) for cell in sorted(grid.cells)}
-    forecasts = fetch_forecasts(centers.values(), _floor_hour(departure), last_hour)
+    return TripPlan(
+        departure_utc=departure,
+        options=found.options,
+        checkpoints=checkpoints,
+        grid=grid,
+        centers={cell: grid.center(cell) for cell in sorted(grid.cells)},
+        first_hour=_floor_hour(departure),
+        last_hour=last_hour,
+        warnings=found.warnings,
+    )
+
+
+def analyze_trip(plan: TripPlan, load_lb: float, raw_forecasts: object) -> TripAnalysis:
+    """Score and rank the planned routes. Raises InvalidForecastError for unusable forecasts."""
+    centers, departure = plan.centers, plan.departure_utc
+    forecasts = parse_forecasts(raw_forecasts, centers.values(), plan.first_hour, plan.last_hour)
 
     def assess(checkpoint: Checkpoint) -> AssessedCheckpoint:
-        cell = grid.cell_at(checkpoint.lat, checkpoint.lon)
+        cell = plan.grid.cell_at(checkpoint.lat, checkpoint.lon)
         weather = _weather_at(forecasts.get(centers[cell]), checkpoint.eta_utc)
         risk = classify(weather, load_lb)
         return AssessedCheckpoint(
@@ -102,7 +136,7 @@ def analyze_trip(
         )
 
     routes = []
-    for option, route_checkpoints in zip(plan.options, checkpoints, strict=True):
+    for option, route_checkpoints in zip(plan.options, plan.checkpoints, strict=True):
         assessed = [assess(checkpoint) for checkpoint in route_checkpoints]
         summary = summarise(
             ((a.checkpoint.represented_miles, a.risk.level) for a in assessed),
@@ -119,7 +153,7 @@ def analyze_trip(
         departure_utc=departure,
         routes=routes,
         recommendation=recommend([route.summary for route in routes]),
-        cell_size_deg=grid.cell_size_deg,
+        cell_size_deg=plan.grid.cell_size_deg,
         cells=cells,
         worst_levels=[worst_level(hour) for hour in zip(*(c.levels for c in cells), strict=True)],
         warnings=plan.warnings,

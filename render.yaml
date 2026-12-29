@@ -19,8 +19,6 @@ services:
         generateValue: true
       - key: HEIGIT_API_KEY
         sync: false # entered in the dashboard
-      - key: OPEN_METEO_API_KEY
-        sync: false # optional; leave it empty to use the free weather service
       - key: CORS_ALLOWED_ORIGINS
         sync: false # the frontend's address, such as https://example.vercel.app
       - key: NUM_PROXIES

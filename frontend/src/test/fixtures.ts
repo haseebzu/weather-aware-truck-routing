@@ -1,4 +1,4 @@
-import type { Checkpoint, RiskLevel, Route, TripAnalysis } from '../api/types';
+import type { Checkpoint, RiskLevel, Route, TripAnalysis, TripPlan } from '../api/types';
 
 /** Made-up data for tests only. */
 
@@ -16,6 +16,9 @@ function checkpoint(mile: number, level: RiskLevel): Checkpoint {
     risk: { level, cause: 'wind', cause_text: 'Wind 40 mph' },
   };
 }
+
+/** A plan that needs no weather, for tests about something else. */
+export const PLAN: TripPlan = { weather: { cells: [], params: {} } };
 
 export function route(id: string, name: string, level: RiskLevel, changes?: Partial<Route>): Route {
   return {

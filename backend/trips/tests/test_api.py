@@ -1,12 +1,18 @@
-"""The API from request to response. Routes are recorded; weather uses the recorded format."""
+"""The API from request to response. Routes are recorded; weather uses the recorded format.
+
+The tests play the browser's part: plan a trip, make forecasts for it, then analyse it.
+"""
 
 import json
 from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+from django.conf import settings
+from django.core.cache import caches
 
 from trips.api import serializers
+from trips.domain.corridor import MAX_CELLS
 from trips.providers import polyline
 from trips.services import planner, routing
 from trips.tests.conftest import recorded
@@ -22,35 +28,35 @@ TRIP = {
 
 
 class Providers:
-    """Fake external services. Change an attribute to change the weather or cause a failure."""
+    """Fake external services. Change an attribute to cause a failure."""
 
     def __init__(self):
-        self.wind = self.rain = self.snow = 0.0
-        self.routing_status = self.weather_status = 200
+        self.routing_status = 200
         self.route = recorded("ors_dallas_fort_worth.json")
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
-        if "open-meteo" in request.url.host:
-            return httpx.Response(self.weather_status, json=self._weather(request.url.params))
         if "directions" in request.url.path:
             return httpx.Response(self.routing_status, json=self.route)
         if "photon" in request.url.path:
             return httpx.Response(self.routing_status, json=recorded("photon_denver.json"))
         return httpx.Response(503)  # OSRM is down too
 
-    def _weather(self, params) -> list[dict]:
-        start, end = (datetime.fromisoformat(params[key]) for key in ("start_hour", "end_hour"))
-        hours = (end - start) // timedelta(hours=1) + 1
-        location = recorded("open_meteo_two_locations.json")[0]
-        location["hourly"] = {
-            "time": [f"{start + timedelta(hours=h):%Y-%m-%dT%H:%M}" for h in range(hours)],
-            "wind_speed_10m": [self.wind] * hours,
-            "wind_gusts_10m": [self.wind] * hours,
-            "rain": [self.rain] * hours,
-            "showers": [0.0] * hours,
-            "snowfall": [self.snow] * hours,
-        }
-        return [location] * len(params["latitude"].split(","))
+
+def forecasts_for(weather: dict, wind=0.0, rain=0.0, snow=0.0) -> list[dict]:
+    """Answer a plan with the same weather at every cell and hour."""
+    params = weather["params"]
+    start, end = (datetime.fromisoformat(params[key]) for key in ("start_hour", "end_hour"))
+    hours = (end - start) // timedelta(hours=1) + 1
+    hourly = {
+        "time": [f"{start + timedelta(hours=h):%Y-%m-%dT%H:%M}" for h in range(hours)],
+        "wind_speed_10m": [wind] * hours,
+        "wind_gusts_10m": [wind] * hours,
+        "rain": [rain] * hours,
+        "showers": [0.0] * hours,
+        "snowfall": [snow] * hours,
+    }
+    units = recorded("open_meteo_two_locations.json")[0]["hourly_units"]
+    return [{**cell, "hourly_units": units, "hourly": hourly} for cell in weather["cells"]]
 
 
 @pytest.fixture(autouse=True)
@@ -62,12 +68,26 @@ def providers(api, monkeypatch) -> Providers:
 
 
 @pytest.fixture
-def analyze(client):
-    def post(**changes):
+def post(client):
+    def send(step, **changes):
         body = json.dumps(TRIP | changes)
-        return client.post("/api/trips/analyze", body, content_type="application/json")
+        return client.post(f"/api/trips/{step}", body, content_type="application/json")
 
-    return post
+    return send
+
+
+@pytest.fixture
+def analyze(post):
+    """Run both steps. The plan's own error is returned if it fails."""
+
+    def run(wind=0.0, rain=0.0, snow=0.0, **changes):
+        plan = post("plan", **changes)
+        if plan.status_code != 200:
+            return plan
+        forecasts = forecasts_for(plan.json()["weather"], wind, rain, snow)
+        return post("analyze", forecasts=forecasts, **changes)
+
+    return run
 
 
 def test_health(client):
@@ -115,10 +135,8 @@ def test_checkpoints_start_at_the_local_departure_time(analyze):
     assert second["eta_utc"] > first["eta_utc"]
 
 
-def test_checkpoint_explains_its_risk(analyze, providers):
-    providers.wind = 38
-
-    checkpoint = analyze().json()["routes"][0]["checkpoints"][0]
+def test_checkpoint_explains_its_risk(analyze):
+    checkpoint = analyze(wind=38).json()["routes"][0]["checkpoints"][0]
 
     assert checkpoint["weather"]["wind_mph"] == 38
     assert checkpoint["risk"] == {
@@ -128,10 +146,8 @@ def test_checkpoint_explains_its_risk(analyze, providers):
     }
 
 
-def test_heatmap_starts_at_departure_and_has_49_hours(analyze, providers):
-    providers.snow = 1.5
-
-    heatmap = analyze().json()["heatmap"]
+def test_heatmap_starts_at_departure_and_has_49_hours(analyze):
+    heatmap = analyze(snow=1.5).json()["heatmap"]
 
     assert heatmap["start_utc"] == "2026-12-30T14:20:00Z"
     assert heatmap["cell_size_deg"] == 0.1
@@ -147,20 +163,16 @@ def test_geometry_and_truck_positions_start_and_end_with_the_route(analyze):
     assert route["hourly_positions"][-1] == pytest.approx(points[-1], abs=1e-4)
 
 
-def test_no_safe_route_is_not_recommended(analyze, providers):
-    providers.wind = 60
-
-    recommendation = analyze().json()["recommendation"]
+def test_no_safe_route_is_not_recommended(analyze):
+    recommendation = analyze(wind=60).json()["recommendation"]
 
     assert recommendation["status"] == "NO_SAFE_ROUTE"
     assert recommendation["route_id"] is None
     assert recommendation["least_risky_route_id"] == "r1"
 
 
-def test_weather_failure_still_returns_routes_with_unknown_risk(analyze, providers):
-    providers.weather_status = 500
-
-    response = analyze()
+def test_without_any_weather_the_routes_have_unknown_risk(post):
+    response = post("analyze", forecasts=[])
     data = response.json()
     route = data["routes"][0]
 
@@ -208,8 +220,9 @@ def place(lat, lon, label="Somewhere"):
         ({"interval_miles": 15}, "interval_miles"),
     ],
 )
-def test_invalid_input_names_the_field(analyze, api, changes, field):
-    response = analyze(**changes)
+@pytest.mark.parametrize("step", ["plan", "analyze"])
+def test_invalid_input_names_the_field(post, api, step, changes, field):
+    response = post(step, **changes)
     error = response.json()["error"]
 
     assert response.status_code == 400
@@ -231,8 +244,9 @@ def test_load_limits_are_inclusive(analyze, load):
     assert analyze(load_lb=load).status_code == 200
 
 
-def test_malformed_json(client):
-    response = client.post("/api/trips/analyze", "{", content_type="application/json")
+@pytest.mark.parametrize("step", ["plan", "analyze"])
+def test_malformed_json(client, step):
+    response = client.post(f"/api/trips/{step}", "{", content_type="application/json")
 
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "INVALID_INPUT"
@@ -275,11 +289,12 @@ def test_routing_failure(analyze, providers):
     assert response.json()["error"]["fields"] == {}
 
 
-def test_analyze_is_rate_limited(analyze):
-    statuses = [analyze(load_lb=-1).status_code for _ in range(7)]
+@pytest.mark.parametrize("step", ["plan", "analyze"])
+def test_each_step_is_rate_limited(post, step):
+    statuses = [post(step, load_lb=-1).status_code for _ in range(7)]
 
     assert statuses == [400] * 6 + [429]
-    response = analyze()
+    response = post(step)
     assert response.json()["error"]["code"] == "RATE_LIMITED"
     assert int(response["Retry-After"]) > 0
 
@@ -293,7 +308,7 @@ def test_unexpected_error_does_not_leak_details(analyze, client, monkeypatch):
     def fail(**_):
         raise RuntimeError("secret detail")
 
-    monkeypatch.setattr("trips.api.views.analyze_trip", fail)
+    monkeypatch.setattr("trips.api.views.plan_trip", fail)
     client.raise_request_exception = False
 
     response = analyze()
@@ -322,10 +337,8 @@ def test_geocode_rejects_a_bad_query(client, query):
     assert list(response.json()["error"]["fields"]) == ["q"]
 
 
-def test_heatmap_reports_the_worst_level_each_hour(analyze, providers):
-    providers.snow = 1.5
-
-    assert analyze().json()["heatmap"]["worst_levels"] == [2] * 49
+def test_heatmap_reports_the_worst_level_each_hour(analyze):
+    assert analyze(snow=1.5).json()["heatmap"]["worst_levels"] == [2] * 49
 
 
 def test_date_beyond_the_calendar_is_a_field_error(analyze):
@@ -338,3 +351,82 @@ def test_date_beyond_the_calendar_is_a_field_error(analyze):
 def test_a_short_distance_is_never_rounded_to_zero():
     assert serializers._rounded_miles(0.03) == 0.1
     assert serializers._rounded_miles(0) == 0
+
+
+# The two steps together
+
+
+def test_plan_lists_the_cells_and_hours_that_the_analysis_uses(post):
+    weather = post("plan").json()["weather"]
+    heatmap = post("analyze", forecasts=forecasts_for(weather)).json()["heatmap"]
+
+    # From the departure hour, 14:00, to the hour after departure + 48 h.
+    assert weather["params"]["start_hour"] == "2026-12-30T14:00"
+    assert weather["params"]["end_hour"] == "2027-01-01T15:00"
+    assert weather["cells"] == [{"lat": c["lat"], "lon": c["lon"]} for c in heatmap["cells"]]
+
+
+def test_analysis_reuses_the_planned_routes(post, api):
+    weather = post("plan").json()["weather"]
+    requests = len(api.requests)
+
+    assert post("analyze", forecasts=forecasts_for(weather)).status_code == 200
+    assert len(api.requests) == requests
+
+
+def test_analysis_finds_the_routes_again_after_a_restart(post, api):
+    weather = post("plan").json()["weather"]
+    expected = post("analyze", forecasts=forecasts_for(weather, wind=30)).json()
+    caches["routes"].clear()
+    requests = len(api.requests)
+
+    assert post("analyze", forecasts=forecasts_for(weather, wind=30)).json() == expected
+    assert len(api.requests) > requests
+
+
+def test_a_missing_cell_is_unknown_and_prevents_a_recommendation(post):
+    weather = post("plan").json()["weather"]
+
+    data = post("analyze", forecasts=forecasts_for(weather)[1:]).json()
+
+    assert data["recommendation"]["status"] == "INCOMPLETE"
+    levels = [cell["levels"] for cell in data["heatmap"]["cells"]]
+    assert levels[0] == [None] * 49
+    assert levels[1] == [0] * 49
+
+
+def test_forecasts_for_another_trip_are_rejected(post):
+    weather = post("plan").json()["weather"]
+
+    error = post(
+        "analyze", forecasts=forecasts_for(weather), departure_local="2026-12-30T10:20"
+    ).json()["error"]
+
+    assert error["code"] == "INVALID_FORECAST"
+    assert error["fields"] == {}
+
+
+def test_forecasts_are_required(post):
+    response = post("analyze")
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "INVALID_FORECAST"
+
+
+def test_body_limit_fits_the_longest_trip():
+    """No trip needs more than 500 cells, and none within the US takes more than 150 hours."""
+    hours = [f"2026-12-30T{h % 24:02}:00" for h in range(150)]
+    units = recorded("open_meteo_two_locations.json")[0]["hourly_units"]
+    hourly = {name: [100.25] * 150 for name in units} | {"time": hours}
+    cell = {"lat": 39.123456, "lon": -105.123456, "hourly_units": units, "hourly": hourly}
+    body = json.dumps(TRIP | {"forecasts": [cell] * MAX_CELLS}, separators=(",", ":"))
+
+    assert len(body) < settings.DATA_UPLOAD_MAX_MEMORY_SIZE
+
+
+def test_a_larger_body_is_refused(client):
+    body = " " * (settings.DATA_UPLOAD_MAX_MEMORY_SIZE + 1)
+    response = client.post("/api/trips/analyze", body, content_type="application/json")
+
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "REQUEST_TOO_LARGE"

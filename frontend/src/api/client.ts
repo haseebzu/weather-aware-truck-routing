@@ -1,4 +1,4 @@
-import type { Place, TripAnalysis, TripRequest } from './types';
+import type { Forecast, Place, TripAnalysis, TripPlan, TripRequest } from './types';
 
 const BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
@@ -19,11 +19,25 @@ export function wakeServer(): void {
   fetch(`${BASE_URL}/api/health`).catch(() => {});
 }
 
-export function analyzeTrip(trip: TripRequest, signal: AbortSignal): Promise<TripAnalysis> {
-  return request('/api/trips/analyze', {
+/** Step 1: find the routes and learn which forecasts they need. */
+export function planTrip(trip: TripRequest, signal: AbortSignal): Promise<TripPlan> {
+  return post('/api/trips/plan', trip, signal);
+}
+
+/** Step 2: score the same trip with the downloaded forecasts. */
+export function analyzeTrip(
+  trip: TripRequest,
+  forecasts: Forecast[],
+  signal: AbortSignal,
+): Promise<TripAnalysis> {
+  return post('/api/trips/analyze', { ...trip, forecasts }, signal);
+}
+
+function post<T>(path: string, body: unknown, signal: AbortSignal): Promise<T> {
+  return request(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(trip),
+    body: JSON.stringify(body),
     signal,
   });
 }

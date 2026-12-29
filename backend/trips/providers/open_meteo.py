@@ -1,25 +1,16 @@
-"""Hourly forecasts from Open-Meteo."""
+"""Open-Meteo's hourly forecast format: what to ask for, and strict checks on what comes back.
 
-import logging
-from collections.abc import Iterable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+The browser makes the requests, because the free limit is per IP address and a host's address is
+shared with other apps. Nothing here uses the network.
+"""
+
+from collections.abc import Collection
 from datetime import datetime
-from itertools import batched
-
-from django.conf import settings
-from django.core.cache import cache
 
 from trips.domain.models import HOUR, HourlyForecast
-from trips.providers.http import MALFORMED_RESPONSE, ProviderError, describe_failure, request
 
-logger = logging.getLogger(__name__)
-
-FREE_URL = "https://api.open-meteo.com/v1/forecast"
-CUSTOMER_URL = "https://customer-api.open-meteo.com/v1/forecast"  # needs a key
-CACHE_S = 30 * 60
 FORECAST_DAYS = 16  # including today, in UTC
-BATCH_SIZE = 100
-PARALLEL_REQUESTS = 5
+TIME_FORMAT = "%Y-%m-%dT%H:%M"
 
 EXPECTED_UNITS = {
     "time": "iso8601",
@@ -30,99 +21,76 @@ EXPECTED_UNITS = {
     "snowfall": "inch",
 }
 VARIABLES = [name for name in EXPECTED_UNITS if name != "time"]
-TIME_FORMAT = "%Y-%m-%dT%H:%M"
+
+MAX_VALUE = 1_000  # far above any real wind speed or hourly rainfall
 
 Position = tuple[float, float]  # lat, lon
 
 
-def fetch_forecasts(
-    positions: Iterable[Position], start: datetime, end: datetime
+class InvalidForecastError(Exception):
+    """The browser sent forecasts that do not fit the trip or the expected format."""
+
+
+def request_params(start: datetime, end: datetime) -> dict:
+    """Return the query for whole UTC hours from start to end, inclusive, without the places."""
+    return {
+        "hourly": VARIABLES,
+        "wind_speed_unit": "mph",
+        "precipitation_unit": "inch",
+        "timezone": "UTC",
+        "start_hour": start.strftime(TIME_FORMAT),
+        "end_hour": end.strftime(TIME_FORMAT),
+    }
+
+
+def parse_forecasts(
+    raw: object, positions: Collection[Position], start: datetime, end: datetime
 ) -> dict[Position, HourlyForecast]:
-    """Return forecasts for whole UTC hours from start to end, inclusive.
+    """Check each forecast and return it by position.
 
-    Positions that could not be fetched are left out, so the caller treats them as unknown.
+    Positions without a forecast are left out, so the caller treats them as unknown.
     """
-    keys = {_cache_key(position, start, end): position for position in positions}
-    cached = cache.get_many(keys)
-    forecasts = {keys[key]: forecast for key, forecast in cached.items()}
+    if not isinstance(raw, list):
+        raise InvalidForecastError("forecasts is not a list")
+    known = set(positions)
+    times = [(start + i * HOUR).strftime(TIME_FORMAT) for i in range((end - start) // HOUR + 1)]
 
-    missing = [position for key, position in keys.items() if key not in cached]
-    if missing:
-        fetched: dict[Position, HourlyForecast] = {}
-        with ThreadPoolExecutor(PARALLEL_REQUESTS) as pool:
-            batches = batched(missing, BATCH_SIZE, strict=False)
-            for result in pool.map(lambda batch: _fetch_batch(batch, start, end), batches):
-                fetched |= result
-        cache.set_many(
-            {_cache_key(position, start, end): f for position, f in fetched.items()}, CACHE_S
-        )
-        forecasts |= fetched
+    forecasts: dict[Position, HourlyForecast] = {}
+    for number, item in enumerate(raw):
+        try:
+            position = (item["lat"], item["lon"])
+            if position not in known or position in forecasts:
+                raise InvalidForecastError(f"forecast {number}: unknown or repeated cell")
+            forecasts[position] = _parse_forecast(item, start, times)
+        except (KeyError, TypeError) as error:
+            raise InvalidForecastError(f"forecast {number}: unexpected structure") from error
+        except ValueError as error:
+            raise InvalidForecastError(f"forecast {number}: {error}") from error
     return forecasts
 
 
-def _cache_key(position: Position, start: datetime, end: datetime) -> str:
-    return f"weather:{position[0]}:{position[1]}:{start:%Y%m%d%H}:{end:%Y%m%d%H}"
-
-
-def _fetch_batch(
-    positions: Sequence[Position], start: datetime, end: datetime
-) -> dict[Position, HourlyForecast]:
-    key = settings.OPEN_METEO_API_KEY
-    try:
-        response = request(
-            "Open-Meteo",
-            "GET",
-            CUSTOMER_URL if key else FREE_URL,
-            params={
-                "latitude": ",".join(str(lat) for lat, _ in positions),
-                "longitude": ",".join(str(lon) for _, lon in positions),
-                "hourly": ",".join(VARIABLES),
-                "wind_speed_unit": "mph",
-                "precipitation_unit": "inch",
-                "timezone": "UTC",
-                "start_hour": start.strftime(TIME_FORMAT),
-                "end_hour": end.strftime(TIME_FORMAT),
-                **({"apikey": key} if key else {}),
-            },
-        )
-        return _parse_batch(response, positions, start, end)
-    except ProviderError as error:
-        logger.error("No weather for %d cells: %s", len(positions), error)
-        return {}
-
-
-def _parse_batch(
-    response, positions: Sequence[Position], start: datetime, end: datetime
-) -> dict[Position, HourlyForecast]:
-    if response.status_code != 200:
-        raise ProviderError(describe_failure("Open-Meteo", response))
-    try:
-        data = response.json()
-        locations = data if isinstance(data, list) else [data]  # one location is not a list
-        # Locations come back in request order, but with slightly different coordinates.
-        return {
-            position: _parse_location(location, start, end)
-            for position, location in zip(positions, locations, strict=True)
-        }
-    except MALFORMED_RESPONSE as error:
-        raise ProviderError("Open-Meteo returned an unexpected response") from error
-
-
-def _parse_location(location: dict, start: datetime, end: datetime) -> HourlyForecast:
-    if location["hourly_units"] != EXPECTED_UNITS:
-        raise ProviderError(f"Open-Meteo returned unexpected units: {location['hourly_units']}")
-
-    hourly = location["hourly"]
-    hours = (end - start) // HOUR + 1
-    lengths = {len(values) for values in hourly.values()}
-    if hourly["time"][0] != start.strftime(TIME_FORMAT) or lengths != {hours}:
-        raise ProviderError("Open-Meteo returned different hours from those requested")
-
-    return HourlyForecast(
-        start=start,
-        wind_mph=tuple(hourly["wind_speed_10m"]),
-        gust_mph=tuple(hourly["wind_gusts_10m"]),
-        rain_in=tuple(hourly["rain"]),
-        showers_in=tuple(hourly["showers"]),
-        snow_in=tuple(hourly["snowfall"]),
+def _parse_forecast(item: dict, start: datetime, times: list[str]) -> HourlyForecast:
+    hourly = item["hourly"]
+    if item["hourly_units"] != EXPECTED_UNITS:
+        raise ValueError("unexpected units")
+    if not isinstance(hourly, dict) or hourly.keys() != EXPECTED_UNITS.keys():
+        raise ValueError("unexpected variables")
+    if hourly["time"] != times:
+        raise ValueError("different hours from those requested")
+    wind, gust, rain, showers, snow = (
+        _checked_values(hourly[name], len(times)) for name in VARIABLES
     )
+    return HourlyForecast(start, wind, gust, rain, showers, snow)
+
+
+def _checked_values(values: object, length: int) -> tuple[float | None, ...]:
+    """Accept only numbers from 0 to MAX_VALUE, or None. NaN and infinity fail the comparison."""
+    if not isinstance(values, list) or len(values) != length:
+        raise ValueError("wrong number of values")
+    for value in values:
+        if value is None:
+            continue
+        # type() rather than isinstance(), because True counts as an int.
+        if type(value) not in (int, float) or not 0 <= value <= MAX_VALUE:
+            raise ValueError("a value is not a sensible number")
+    return tuple(values)

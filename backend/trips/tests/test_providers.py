@@ -1,16 +1,13 @@
 import json
-from datetime import UTC, datetime
 
 import httpx
 import pytest
 
-from trips.providers import geocoder, open_meteo, ors, osrm, polyline
+from trips.providers import geocoder, ors, osrm, polyline
 from trips.providers.http import NoRouteError, ProviderError, request
 from trips.tests.conftest import recorded
 
 DALLAS, FORT_WORTH = (32.7767, -96.797), (32.7555, -97.3308)
-START, END = datetime(2026, 12, 30, 15, tzinfo=UTC), datetime(2026, 12, 30, 20, tzinfo=UTC)
-CELLS = [(39.7, -105.0), (41.9, -87.6)]
 
 
 # Shared HTTP behaviour
@@ -140,74 +137,6 @@ def test_osrm_no_route(api):
         osrm.fetch_routes(DALLAS, (21.3, -157.86), alternatives=3)
 
 
-# Open-Meteo
-
-
-def test_weather_is_matched_to_the_requested_cells(api):
-    data = recorded("open_meteo_two_locations.json")
-    api.respond = lambda _: httpx.Response(200, json=data)
-
-    forecasts = open_meteo.fetch_forecasts(CELLS, START, END)
-
-    assert list(forecasts) == CELLS
-    chicago = forecasts[CELLS[1]]
-    assert chicago.start == START
-    assert chicago.wind_mph == tuple(data[1]["hourly"]["wind_speed_10m"])
-    assert chicago.snow_in == tuple(data[1]["hourly"]["snowfall"])
-
-
-def test_weather_is_cached(api):
-    api.respond = lambda _: httpx.Response(200, json=recorded("open_meteo_two_locations.json"))
-
-    first = open_meteo.fetch_forecasts(CELLS, START, END)
-    second = open_meteo.fetch_forecasts(CELLS, START, END)
-
-    assert first == second
-    assert len(api.requests) == 1
-
-
-def test_missing_hours_stay_missing(api):
-    data = recorded("open_meteo_two_locations.json")
-    data[0]["hourly"]["rain"][2] = None
-    api.respond = lambda _: httpx.Response(200, json=data)
-
-    assert open_meteo.fetch_forecasts(CELLS, START, END)[CELLS[0]].rain_in[2] is None
-
-
-def change_units(data):
-    data[0]["hourly_units"]["wind_speed_10m"] = "km/h"
-
-
-def change_hours(data):
-    data[0]["hourly"]["time"][0] = "2026-12-30T00:00"
-
-
-def drop_location(data):
-    data.pop()
-
-
-@pytest.mark.parametrize("damage", [change_units, change_hours, drop_location])
-def test_unexpected_weather_is_rejected_not_guessed(api, damage):
-    data = recorded("open_meteo_two_locations.json")
-    damage(data)
-    api.respond = lambda _: httpx.Response(200, json=data)
-
-    assert open_meteo.fetch_forecasts(CELLS, START, END) == {}
-
-
-def test_one_failed_batch_does_not_lose_the_others(api):
-    location = recorded("open_meteo_two_locations.json")[0]
-    cells = [(30 + i / 10, -100.0) for i in range(150)]
-
-    def respond(req):
-        count = len(req.url.params["latitude"].split(","))
-        return httpx.Response(200, json=[location] * count) if count == 100 else httpx.Response(500)
-
-    api.respond = respond
-
-    assert set(open_meteo.fetch_forecasts(cells, START, END)) == set(cells[:100])
-
-
 # Photon
 
 
@@ -269,74 +198,3 @@ def test_malformed_responses_are_provider_errors(api, payload):
         ors.fetch_routes([DALLAS, FORT_WORTH], 35)
     with pytest.raises(ProviderError):
         osrm.fetch_routes(DALLAS, FORT_WORTH, 3)
-
-
-def test_malformed_weather_is_unknown_rather_than_a_crash(api):
-    body = {"hourly_units": open_meteo.EXPECTED_UNITS, "hourly": None}
-    api.respond = lambda _: httpx.Response(200, json=[body, body])
-
-    assert open_meteo.fetch_forecasts(CELLS, START, END) == {}
-
-
-# Open-Meteo errors and its optional key
-
-LIMIT_REASON = "Too many requests"
-
-
-@pytest.mark.parametrize("status", [400, 429, 500])
-def test_weather_error_logs_the_status_and_reason(api, caplog, status):
-    body = {"error": True, "reason": LIMIT_REASON}
-    api.respond = lambda _: httpx.Response(status, json=body)
-
-    assert open_meteo.fetch_forecasts(CELLS, START, END) == {}  # unknown, not invented
-    assert f"No weather for 2 cells: Open-Meteo returned {status}: {LIMIT_REASON}" in caplog.text
-
-
-@pytest.mark.parametrize("body", ["<html>Bad gateway</html>", "[]", "{}", ""])
-def test_weather_error_without_a_reason_still_logs_the_status(api, caplog, body):
-    api.respond = lambda _: httpx.Response(502, text=body)
-
-    assert open_meteo.fetch_forecasts(CELLS, START, END) == {}
-    assert "Open-Meteo returned 502" in caplog.text
-
-
-def test_without_a_key_the_free_weather_service_is_used(api):
-    api.respond = lambda _: httpx.Response(200, json=recorded("open_meteo_two_locations.json"))
-    open_meteo.fetch_forecasts(CELLS, START, END)
-
-    [sent] = api.requests
-    assert sent.url.host == "api.open-meteo.com"
-    assert "apikey" not in sent.url.params
-
-
-def test_with_a_key_the_customer_weather_service_is_used(api, settings):
-    settings.OPEN_METEO_API_KEY = "secret-key"
-    api.respond = lambda _: httpx.Response(200, json=recorded("open_meteo_two_locations.json"))
-    forecasts = open_meteo.fetch_forecasts(CELLS, START, END)
-
-    [sent] = api.requests
-    assert sent.url.host == "customer-api.open-meteo.com"
-    assert sent.url.params["apikey"] == "secret-key"
-    assert set(forecasts) == set(CELLS)
-
-
-@pytest.mark.parametrize("failure", ["status", "rejected", "timeout", "none"])
-def test_the_weather_key_and_url_are_never_logged(api, settings, caplog, failure):
-    settings.OPEN_METEO_API_KEY = "secret-key"
-    caplog.set_level("DEBUG")  # the root level; the HTTP libraries keep their own
-
-    def respond(sent):
-        if failure == "timeout":
-            raise httpx.ReadTimeout(f"slow: {sent.url}", request=sent)
-        if failure == "none":
-            return httpx.Response(200, json=recorded("open_meteo_two_locations.json"))
-        status = 429 if failure == "status" else 400
-        return httpx.Response(status, json={"reason": "Key secret-key\nis not allowed"})
-
-    api.respond = respond
-    open_meteo.fetch_forecasts(CELLS, START, END)
-
-    assert "secret-key" not in caplog.text
-    assert "latitude" not in caplog.text
-    if failure in ("status", "rejected"):
-        assert "Key [key] is not allowed" in caplog.text

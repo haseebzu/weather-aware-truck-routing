@@ -6,7 +6,7 @@ import { App } from './App';
 import type { TripAnalysis } from './api/types';
 import { AppError, ErrorBoundary } from './ErrorBoundary';
 import { useAppStore } from './store/useAppStore';
-import { analysis, route } from './test/fixtures';
+import { PLAN, analysis, route } from './test/fixtures';
 
 // jsdom has no WebGL, so the map is checked in a real browser instead.
 const renderMap = vi.fn(() => null);
@@ -35,9 +35,16 @@ function openApp() {
   return userEvent.setup();
 }
 
+/** Answer both steps: the plan, then the analysis. */
+function answerTrip(result: TripAnalysis) {
+  fetchMock.mockResolvedValueOnce(json(PLAN)).mockResolvedValueOnce(json(result));
+}
+
+/** An error or a failed response is the answer to the first step. */
 async function submitExample(response: Response | Error | TripAnalysis) {
   if (response instanceof Error) fetchMock.mockRejectedValueOnce(response);
-  else fetchMock.mockResolvedValueOnce(response instanceof Response ? response : json(response));
+  else if (response instanceof Response) fetchMock.mockResolvedValueOnce(response);
+  else answerTrip(response);
   const user = openApp();
   await user.click(screen.getByRole('button', { name: /fill in an example/i }));
   await user.click(screen.getByRole('button', { name: 'Compare routes' }));
@@ -93,13 +100,50 @@ test('the request matches the API contract', async () => {
   await submitExample(analysis());
 
   const [url, options] = fetchMock.mock.calls[0];
-  expect(String(url)).toMatch(/\/api\/trips\/analyze$/);
-  expect(JSON.parse(String(options?.body))).toEqual({
+  expect(String(url)).toMatch(/\/api\/trips\/plan$/);
+  const sent = JSON.parse(String(options?.body));
+  expect(sent).toEqual({
     origin: { label: 'Denver, Colorado', lat: 39.73924, lon: -104.98486 },
     destination: { label: 'Chicago, Illinois', lat: 41.87556, lon: -87.62442 },
     departure_local: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:00$/),
     load_lb: 42000,
     interval_miles: 25,
+  });
+  const [nextUrl, nextOptions] = fetchMock.mock.calls[1];
+  expect(String(nextUrl)).toMatch(/\/api\/trips\/analyze$/);
+  expect(JSON.parse(String(nextOptions?.body))).toEqual({ ...sent, forecasts: [] });
+});
+
+test('a weather limit is explained, and the raw forecasts that arrived are still scored', async () => {
+  const cells = Array.from({ length: 101 }, (_, i) => ({ lat: 30 + i / 10, lon: -100 }));
+  const location = { latitude: 1, hourly_units: { rain: 'inch' }, hourly: { rain: [0.1, null] } };
+  const incomplete = analysis({
+    recommendation: {
+      status: 'INCOMPLETE',
+      route_id: null,
+      least_risky_route_id: null,
+      reason: 'Weather is missing.',
+    },
+  });
+  const plan = { weather: { cells, params: { hourly: ['rain'] } } };
+  fetchMock
+    .mockResolvedValueOnce(json(plan))
+    .mockResolvedValueOnce(json(Array(100).fill(location)))
+    .mockResolvedValueOnce(json({ error: true, reason: 'Daily limit.' }, 429))
+    .mockResolvedValueOnce(json(incomplete));
+  const user = openApp();
+  await user.click(screen.getByRole('button', { name: /fill in an example/i }));
+  await user.click(screen.getByRole('button', { name: 'Compare routes' }));
+
+  expect(await screen.findByText(/free weather limit for your internet connection/)).toBeTruthy();
+  expect(screen.getByText('No recommendation: weather data is missing')).toBeTruthy();
+  const { forecasts } = JSON.parse(String(fetchMock.mock.calls[3][1]?.body));
+  expect(forecasts).toHaveLength(100);
+  expect(forecasts[0]).toEqual({
+    lat: 30,
+    lon: -100,
+    hourly_units: { rain: 'inch' },
+    hourly: { rain: [0.1, null] },
   });
 });
 
@@ -169,7 +213,7 @@ test('a failed provider can be tried again', async () => {
   const user = await submitExample(failure('ROUTING_UNAVAILABLE', 'Routing is down.', 502));
   expect(await screen.findByText('Routing is down.')).toBeTruthy();
 
-  fetchMock.mockResolvedValueOnce(json(analysis()));
+  answerTrip(analysis());
   await user.click(screen.getByRole('button', { name: 'Try again' }));
 
   expect(await screen.findByRole('region', { name: 'Direct route' })).toBeTruthy();
@@ -234,7 +278,7 @@ test('focus moves to the first mistake, then to the result, then back to the for
   await user.click(screen.getByRole('button', { name: 'Compare routes' }));
   expect(document.activeElement).toBe(screen.getByRole('combobox', { name: 'Origin' }));
 
-  fetchMock.mockResolvedValueOnce(json(analysis()));
+  answerTrip(analysis());
   await user.click(screen.getByRole('button', { name: /fill in an example/i }));
   await user.click(screen.getByRole('button', { name: 'Compare routes' }));
   expect(document.activeElement).toBe(await screen.findByRole('region', { name: 'Direct route' }));
@@ -300,7 +344,8 @@ test('a slow analysis explains the wait and is not given up', async () => {
 
   await pass(120);
   expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false);
-  await wake(analysis());
+  fetchMock.mockResolvedValueOnce(json(analysis()));
+  await wake(PLAN);
   expect(await screen.findByRole('region', { name: 'Direct route' })).toBeTruthy();
   expect(screen.queryByText(/server may be waking up/)).toBeNull();
 });

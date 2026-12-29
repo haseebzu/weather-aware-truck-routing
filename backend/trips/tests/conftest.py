@@ -38,7 +38,6 @@ def api(monkeypatch, settings) -> FakeApi:
     monkeypatch.setattr(http, "client", httpx.Client(transport=httpx.MockTransport(fake)))
     monkeypatch.setattr(http, "RETRY_DELAY_S", 0)
     settings.HEIGIT_API_KEY = "test-key"
-    settings.OPEN_METEO_API_KEY = ""
     for cache in caches.all(initialized_only=False):
         cache.clear()
     return fake
